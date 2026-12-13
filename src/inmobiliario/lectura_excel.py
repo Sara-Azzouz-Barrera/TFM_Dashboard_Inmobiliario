@@ -67,7 +67,7 @@ def main():
     try:
         cliente.admin.command("ping")
 
-        db = cliente["dataLake"]
+        db = cliente["dataSelection"]
         coleccion = db["datos_inmobiliarios"]
 
         # Crear índice único compuesto

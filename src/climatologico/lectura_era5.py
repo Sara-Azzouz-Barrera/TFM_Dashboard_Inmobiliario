@@ -31,7 +31,7 @@ load_dotenv(RUTA_PROYECTO / ".env")
 
 MONGODB_URI = os.getenv("MONGODB_URI")
 
-BASE_DATOS = "dataLake"
+BASE_DATOS = "dataSelection"
 COLECCION = "datos_climatologicos"
 
 TAMANO_LOTE = 1000
