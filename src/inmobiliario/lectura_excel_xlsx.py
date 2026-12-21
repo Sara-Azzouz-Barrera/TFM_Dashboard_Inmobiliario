@@ -1,22 +1,27 @@
-
 from openpyxl import load_workbook
+from normalizacion_inmobiliario import crear_registros
 
 
 def detectar_columnas(hoja):
     """
-    Busca únicamente la celda 'Codi'.
-    Las demás columnas se obtienen mediante posiciones relativas.
+    Busca la celda 'Codi'.
+    Las demás columnas se identifican mediante posiciones relativas.
     """
 
     columna_inicio = None
+    fila_encabezado = None
 
     for fila in hoja.iter_rows():
+
         for celda in fila:
-            if isinstance(celda.value, str):
-                if celda.value.strip().lower() == "codi":
-                    columna_inicio = celda.column - 1
-                    fila_encabezado = celda.row - 1
-                    break
+
+            if (
+                isinstance(celda.value, str)
+                and celda.value.strip().lower() == "codi"
+            ):
+                columna_inicio = celda.column - 1
+                fila_encabezado = celda.row - 1
+                break
 
         if columna_inicio is not None:
             break
@@ -24,32 +29,27 @@ def detectar_columnas(hoja):
     if columna_inicio is None:
         return None, None
 
-    # Posiciones relativas a la columna Codi
     columnas = {
         "codigo_municipio": columna_inicio,
         "municipio": columna_inicio + 1,
 
-        "compraventas_nuevas": columna_inicio + 2,
-        "compraventas_usadas": columna_inicio + 4,
+        "compraventas_nueva": columna_inicio + 2,
+        "compraventas_usada": columna_inicio + 4,
 
-        "superficie_nuevas": columna_inicio + 7,
-        "superficie_usadas": columna_inicio + 9,
+        "superficie_nueva": columna_inicio + 7,
+        "superficie_usada": columna_inicio + 9,
 
-        "precio_total_nuevas": columna_inicio + 12,
-        "precio_total_usadas": columna_inicio + 13,
+        "precio_total_nueva": columna_inicio + 12,
+        "precio_total_usada": columna_inicio + 13,
 
-        "precio_m2_nuevas": columna_inicio + 16,
-        "precio_m2_usadas": columna_inicio + 17,
+        "precio_m2_nueva": columna_inicio + 16,
+        "precio_m2_usada": columna_inicio + 17,
     }
 
     return columnas, fila_encabezado
 
 
 def leer_hoja(hoja, anio, trimestre, nombre_hoja):
-    """
-    Extrae los datos de una hoja trimestral
-    y conserva los valores originales de las celdas.
-    """
 
     columnas, fila_encabezado = detectar_columnas(hoja)
 
@@ -64,51 +64,50 @@ def leer_hoja(hoja, anio, trimestre, nombre_hoja):
         codigo = fila[columnas["codigo_municipio"]].value
         municipio = fila[columnas["municipio"]].value
 
-        # Ignorar filas sin código o municipio
         if codigo is None or municipio is None:
             continue
 
-        registro = {
+        if str(municipio).strip() == "":
+            continue
+
+        datos = {
             "codigo_municipio": codigo,
             "municipio": municipio,
-            "anio": anio,
-            "trimestre": trimestre,
 
-            "numero_compraventas": {
-                "viviendas_nuevas":
-                    fila[columnas["compraventas_nuevas"]].value,
-                "viviendas_usadas":
-                    fila[columnas["compraventas_usadas"]].value
-            },
+            "compraventas_nueva":
+                fila[columnas["compraventas_nueva"]].value,
 
-            "superficie_media_m2_construidos": {
-                "viviendas_nuevas":
-                    fila[columnas["superficie_nuevas"]].value,
-                "viviendas_usadas":
-                    fila[columnas["superficie_usadas"]].value
-            },
+            "compraventas_usada":
+                fila[columnas["compraventas_usada"]].value,
 
-            "precio_total_miles_euros": {
-                "viviendas_nuevas":
-                    fila[columnas["precio_total_nuevas"]].value,
-                "viviendas_usadas":
-                    fila[columnas["precio_total_usadas"]].value
-            },
+            "superficie_nueva":
+                fila[columnas["superficie_nueva"]].value,
 
-            "precio_medio_m2_construidos": {
-                "viviendas_nuevas":
-                    fila[columnas["precio_m2_nuevas"]].value,
-                "viviendas_usadas":
-                    fila[columnas["precio_m2_usadas"]].value
-            }
+            "superficie_usada":
+                fila[columnas["superficie_usada"]].value,
+
+            "precio_total_nueva":
+                fila[columnas["precio_total_nueva"]].value,
+
+            "precio_total_usada":
+                fila[columnas["precio_total_usada"]].value,
+
+            "precio_m2_nueva":
+                fila[columnas["precio_m2_nueva"]].value,
+
+            "precio_m2_usada":
+                fila[columnas["precio_m2_usada"]].value,
         }
 
-        registros.append(registro)
+        registros.extend(
+            crear_registros(datos, anio, trimestre)
+        )
 
     return registros
 
 
 def procesar_archivo(ruta_excel, obtener_periodo):
+
     print(f"\nProcesando archivo: {ruta_excel.name}")
 
     libro = load_workbook(
@@ -120,6 +119,7 @@ def procesar_archivo(ruta_excel, obtener_periodo):
     registros = []
 
     try:
+
         for nombre_hoja in libro.sheetnames:
 
             periodo = obtener_periodo(nombre_hoja)
