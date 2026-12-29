@@ -1,5 +1,4 @@
 import os
-
 from pathlib import Path
 from dotenv import load_dotenv
 from pymongo import MongoClient, UpdateOne
@@ -16,7 +15,7 @@ load_dotenv(RUTA_PROYECTO / ".env")
 MONGODB_URI = os.getenv("MONGODB_URI")
 
 BASE_DATOS_ORIGEN = "dataSelection"
-BASE_DATOS_DESTINO = "dataProcessed"
+BASE_DATOS_DESTINO = "dataPreprocessed"
 
 COLECCION = "datos_demograficos"
 
@@ -88,6 +87,7 @@ def preprocesar_datos(coleccion_origen, coleccion_destino):
             "poblacion_total": registro["poblacion_total"]
         }
 
+        # Clave única: año y municipio
         clave = {
             "anio": documento["anio"],
             "municipio": documento["municipio"]
@@ -123,6 +123,7 @@ def preprocesar_datos(coleccion_origen, coleccion_destino):
     print(f"Registros leídos: {total_leidos}")
     print(f"Registros eliminados: {total_eliminados}")
     print(f"Registros conservados: {total_leidos - total_eliminados}")
+    print("Documentos en destino:", coleccion_destino.count_documents({}))
 
 
 # ---------------------------------------------------------

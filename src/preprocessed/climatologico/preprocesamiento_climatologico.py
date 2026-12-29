@@ -1,6 +1,4 @@
 import os
-import numpy as np
-
 from pathlib import Path
 from dotenv import load_dotenv
 from pymongo import MongoClient, UpdateOne
@@ -16,7 +14,7 @@ load_dotenv(RUTA_PROYECTO / ".env")
 MONGODB_URI = os.getenv("MONGODB_URI")
 
 BASE_DATOS_ORIGEN = "dataSelection"
-BASE_DATOS_DESTINO = "dataProcessed"
+BASE_DATOS_DESTINO = "dataPreprocessed"
 
 COLECCION = "datos_climatologicos"
 TAMANO_LOTE = 1000
@@ -63,26 +61,24 @@ def preprocesar_datos(coleccion_origen, coleccion_destino):
     operaciones = []
     total_leidos = 0
     total_eliminados = 0
+    total_guardados = 0
 
-    cursor = coleccion_origen.find(
-        {},
-        {"_id": 0}
-    )
+    variables_climaticas = [
+        "temperatura_punto_rocio_2m",
+        "temperatura_2m",
+        "radiacion_solar_descendente",
+        "viento_componente_u_10m",
+        "viento_componente_v_10m",
+        "precipitacion_total"
+    ]
+
+    cursor = coleccion_origen.find({}, {"_id": 0})
 
     for registro in cursor:
 
         total_leidos += 1
 
         # Eliminar registros sin ninguna variable climática
-        variables_climaticas = [
-            "temperatura_punto_rocio_2m",
-            "temperatura_2m",
-            "radiacion_solar_descendente",
-            "viento_componente_u_10m",
-            "viento_componente_v_10m",
-            "precipitacion_total"
-        ]
-
         if all(
             registro.get(variable) is None
             for variable in variables_climaticas
@@ -96,7 +92,7 @@ def preprocesar_datos(coleccion_origen, coleccion_destino):
         # Eliminar variable altamente correlacionada
         registro.pop("temperatura_punto_rocio_2m", None)
 
-        # Identificador único del registro
+        # Clave única: año, mes y coordenadas
         clave = {
             "anio": registro["anio"],
             "mes": registro["mes"],
@@ -115,24 +111,39 @@ def preprocesar_datos(coleccion_origen, coleccion_destino):
         # Guardar por lotes
         if len(operaciones) >= TAMANO_LOTE:
 
-            coleccion_destino.bulk_write(
+            resultado = coleccion_destino.bulk_write(
                 operaciones,
                 ordered=False
+            )
+
+            total_guardados += (
+                resultado.upserted_count +
+                resultado.modified_count +
+                resultado.matched_count
             )
 
             operaciones.clear()
 
     # Guardar registros restantes
     if operaciones:
-        coleccion_destino.bulk_write(
+
+        resultado = coleccion_destino.bulk_write(
             operaciones,
             ordered=False
+        )
+
+        total_guardados += (
+            resultado.upserted_count +
+            resultado.modified_count +
+            resultado.matched_count
         )
 
     print("\nPreprocesamiento climatológico finalizado.")
     print(f"Registros leídos: {total_leidos}")
     print(f"Registros eliminados: {total_eliminados}")
     print(f"Registros conservados: {total_leidos - total_eliminados}")
+    print(f"Operaciones procesadas: {total_guardados}")
+    print(f"Documentos en destino: {coleccion_destino.count_documents({})}")
 
 
 # --------------------------------------------------
@@ -157,7 +168,7 @@ def ejecutar():
             BASE_DATOS_DESTINO
         ][COLECCION]
 
-        # Índice para evitar duplicados
+        # Índice único para evitar duplicados
         coleccion_destino.create_index(
             [
                 ("anio", 1),

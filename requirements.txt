@@ -11,3 +11,5 @@ requests
 openpyxl
 xlrd
 xarray
+fiona
+geopandas

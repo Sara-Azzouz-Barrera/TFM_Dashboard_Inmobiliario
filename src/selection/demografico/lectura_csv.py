@@ -12,7 +12,7 @@ from pymongo.errors import BulkWriteError
 # CONFIGURACIÓN
 # ---------------------------------------------------------
 
-RUTA_PROYECTO = Path(__file__).resolve().parents[2]
+RUTA_PROYECTO = Path(__file__).resolve().parents[3]
 
 RUTA_CSV = (
     RUTA_PROYECTO

@@ -1,0 +1,446 @@
+import os
+import re
+import unicodedata
+from pathlib import Path
+
+import pandas as pd
+import geopandas as gpd
+
+from dotenv import load_dotenv
+from pymongo import MongoClient, UpdateOne
+
+
+# ============================================================
+# 1. CONFIGURACIÓN
+# ============================================================
+
+ROOT = Path(__file__).resolve().parents[3]
+
+RUTA_GEOGRAFICA = (
+    ROOT / "data" / "raw" / "geografico"
+    / "divisions-administratives-v2r2-20260120.gpkg"
+)
+
+CAPA_GEOGRAFICA = "_61_municipis-5000"
+
+TAMANO_LOTE = 1000
+
+
+# ============================================================
+# 2. CONEXIÓN MONGODB
+# ============================================================
+
+load_dotenv(ROOT / ".env")
+
+uri = os.getenv("MONGODB_URI")
+
+if not uri:
+    raise ValueError("No se ha encontrado MONGODB_URI.")
+
+cliente = MongoClient(uri)
+
+db_preprocessed = cliente["dataPreprocessed"]
+db_transformed = cliente["dataTransformed"]
+
+coleccion_demografica = db_preprocessed["datos_demograficos"]
+coleccion_inmobiliaria = db_preprocessed["datos_inmobiliarios"]
+
+coleccion_demografica_transformada = db_transformed["datos_demograficos"]
+
+
+# ============================================================
+# 3. NORMALIZAR NOMBRES DE MUNICIPIOS
+# ============================================================
+
+def normalizar_municipio(nombre):
+
+    nombre = str(nombre).strip().lower()
+
+    nombre = unicodedata.normalize("NFD", nombre)
+
+    nombre = "".join(
+        c for c in nombre
+        if unicodedata.category(c) != "Mn"
+    )
+
+    # Unificar la denominación de Palamós
+    if nombre == "palamos i sant joan":
+        nombre = "palamos"
+
+    # Reordenar artículos catalanes situados al final
+    articulos = ["l'", "el", "la", "els", "les"]
+
+    for articulo in articulos:
+
+        sufijo = ", " + articulo
+
+        if nombre.endswith(sufijo):
+            nombre = articulo + " " + nombre[:-len(sufijo)]
+            break
+
+    # Eliminar espacios y signos de puntuación
+    nombre = re.sub(r"[^a-z0-9]", "", nombre)
+
+    return nombre
+
+
+# ============================================================
+# 4. CARGAR MUNICIPIOS DEL ICGC
+# ============================================================
+
+def cargar_municipios():
+
+    print("\nCargando municipios del ICGC...")
+
+    municipios = gpd.read_file(
+        RUTA_GEOGRAFICA,
+        layer=CAPA_GEOGRAFICA
+    )
+
+    municipios["municipio_normalizado"] = (
+        municipios["NOMMUNI"].apply(normalizar_municipio)
+    )
+
+    municipios["codigo_municipio"] = (
+        municipios["CODIMUNI"]
+        .astype(str)
+        .str[:5]
+        .str.zfill(5)
+    )
+
+    equivalencias = municipios[
+        [
+            "municipio_normalizado",
+            "NOMMUNI",
+            "codigo_municipio"
+        ]
+    ].drop_duplicates()
+
+    if equivalencias["municipio_normalizado"].duplicated().any():
+        raise ValueError(
+            "Existen nombres de municipios duplicados en el ICGC."
+        )
+
+    print("Municipios disponibles:", len(equivalencias))
+
+    return equivalencias
+
+
+# ============================================================
+# 5. CARGAR DATOS DEMOGRÁFICOS
+# ============================================================
+
+def cargar_datos_demograficos():
+
+    print("\nCargando datos demográficos...")
+
+    df = pd.DataFrame(
+        coleccion_demografica.find(
+            {},
+            {"_id": 0}
+        )
+    )
+
+    if df.empty:
+        raise ValueError("La colección demográfica está vacía.")
+
+    print("Registros originales:", len(df))
+
+    return df
+
+
+# ============================================================
+# 6. ASIGNAR CÓDIGOS Y NOMBRES MUNICIPALES
+# ============================================================
+
+def asignar_municipios(df, equivalencias):
+
+    print("\nAsignando códigos y nombres oficiales...")
+
+    # Normalizar nombres para realizar la correspondencia
+    df["municipio_normalizado"] = (
+        df["municipio"].apply(normalizar_municipio)
+    )
+
+    # Incorporar código y nombre oficial del ICGC
+    df = df.merge(
+        equivalencias,
+        on="municipio_normalizado",
+        how="left",
+        validate="many_to_one"
+    )
+
+    # Comprobar municipios sin correspondencia
+    sin_codigo = df[df["codigo_municipio"].isna()]
+
+    print("Registros sin correspondencia:", len(sin_codigo))
+
+    if not sin_codigo.empty:
+
+        print(
+            "Municipios sin correspondencia:",
+            sin_codigo["municipio"].drop_duplicates().tolist()
+        )
+
+    # Conservar únicamente municipios identificados
+    df = df.dropna(subset=["codigo_municipio"]).copy()
+
+    # Sustituir el nombre original por el nombre oficial del ICGC
+    df["municipio"] = df["NOMMUNI"]
+
+    # Eliminar columnas auxiliares
+    df.drop(
+        columns=["municipio_normalizado", "NOMMUNI"],
+        inplace=True
+    )
+
+    df["codigo_municipio"] = (
+        df["codigo_municipio"].astype(str)
+    )
+
+    df["anio"] = pd.to_numeric(
+        df["anio"],
+        errors="coerce"
+    )
+
+    df = df.dropna(subset=["anio"]).copy()
+    df["anio"] = df["anio"].astype(int)
+
+    print("Registros con municipio identificado:", len(df))
+    print("Municipios identificados:", df["codigo_municipio"].nunique())
+
+    return df
+
+
+# ============================================================
+# 7. GENERAR REGISTROS TRIMESTRALES
+# ============================================================
+
+def generar_trimestres(df):
+
+    print("\nGenerando registros trimestrales...")
+
+    # Asignar un identificador temporal a cada registro anual
+    df = df.reset_index(drop=True)
+
+    # Replicar cada registro anual cuatro veces
+    df = df.loc[df.index.repeat(4)].copy()
+
+    # Asignar trimestres del 1 al 4
+    df["trimestre"] = (
+        df.groupby(level=0).cumcount() + 1
+    )
+
+    df = df.reset_index(drop=True)
+
+    print("Registros trimestrales generados:", len(df))
+
+    return df
+
+
+# ============================================================
+# 8. FILTRAR PERIODOS INMOBILIARIOS
+# ============================================================
+
+def filtrar_periodos_inmobiliarios(df):
+
+    print("\nFiltrando periodos inmobiliarios...")
+
+    df_periodos = pd.DataFrame(
+        coleccion_inmobiliaria.find(
+            {},
+            {
+                "codigo_municipio": 1,
+                "anio": 1,
+                "trimestre": 1,
+                "_id": 0
+            }
+        )
+    )
+
+    if df_periodos.empty:
+        raise ValueError(
+            "No existen registros en la colección inmobiliaria."
+        )
+
+    # Normalizar tipos de datos
+    df_periodos["codigo_municipio"] = (
+        df_periodos["codigo_municipio"].astype(str).str.zfill(5)
+    )
+
+    df_periodos["anio"] = pd.to_numeric(
+        df_periodos["anio"],
+        errors="coerce"
+    )
+
+    df_periodos["trimestre"] = pd.to_numeric(
+        df_periodos["trimestre"],
+        errors="coerce"
+    )
+
+    df_periodos = df_periodos.dropna(
+        subset=["codigo_municipio", "anio", "trimestre"]
+    )
+
+    df_periodos["anio"] = df_periodos["anio"].astype(int)
+    df_periodos["trimestre"] = df_periodos["trimestre"].astype(int)
+
+    # Eliminar combinaciones duplicadas
+    df_periodos = df_periodos.drop_duplicates(
+        subset=[
+            "codigo_municipio",
+            "anio",
+            "trimestre"
+        ]
+    )
+
+    # Homogeneizar tipos de datos del conjunto demográfico
+    df["codigo_municipio"] = (
+        df["codigo_municipio"].astype(str).str.zfill(5)
+    )
+
+    df["anio"] = df["anio"].astype(int)
+    df["trimestre"] = df["trimestre"].astype(int)
+
+    # Conservar únicamente los periodos existentes en inmobiliario
+    df = df.merge(
+        df_periodos,
+        on=[
+            "codigo_municipio",
+            "anio",
+            "trimestre"
+        ],
+        how="inner"
+    )
+
+    print("\n========== RESULTADO ==========")
+    print("Combinaciones inmobiliarias:", len(df_periodos))
+    print("Registros demográficos coincidentes:", len(df))
+    print("Municipios:", df["codigo_municipio"].nunique())
+
+    return df
+
+
+# ============================================================
+# 9. ACTUALIZAR O INSERTAR EN MONGODB
+# ============================================================
+
+def guardar_datos(df_final):
+
+    print("\nPreparando registros para MongoDB...")
+
+    cursor = df_final.to_dict("records")
+
+    operaciones = []
+
+    total_insertados = 0
+    total_actualizados = 0
+    total_coincidentes = 0
+    total_procesados = 0
+
+    print("Registros para guardar:", len(cursor))
+
+    for registro in cursor:
+
+        # Identificar cada registro
+        clave = {
+            "codigo_municipio": registro["codigo_municipio"],
+            "anio": registro["anio"],
+            "trimestre": registro["trimestre"]
+        }
+
+        operaciones.append(
+            UpdateOne(
+                clave,
+                {"$set": registro},
+                upsert=True
+            )
+        )
+
+        # Guardar por lotes
+        if len(operaciones) >= TAMANO_LOTE:
+
+            resultado = coleccion_demografica_transformada.bulk_write(
+                operaciones,
+                ordered=False
+            )
+
+            total_insertados += resultado.upserted_count
+            total_actualizados += resultado.modified_count
+            total_coincidentes += resultado.matched_count
+
+            total_procesados += len(operaciones)
+
+            print(
+                f"Procesados: {total_procesados}/{len(cursor)}"
+            )
+
+            operaciones.clear()
+
+    # Guardar los registros restantes
+    if operaciones:
+
+        resultado = coleccion_demografica_transformada.bulk_write(
+            operaciones,
+            ordered=False
+        )
+
+        total_insertados += resultado.upserted_count
+        total_actualizados += resultado.modified_count
+        total_coincidentes += resultado.matched_count
+
+        total_procesados += len(operaciones)
+
+        print(
+            f"Procesados: {total_procesados}/{len(cursor)}"
+        )
+
+    print("\n========== ALMACENAMIENTO ==========")
+    print("Base de datos: dataTransformed")
+    print("Colección: datos_demograficos")
+
+    print("Registros procesados:", total_procesados)
+    print("Documentos insertados:", total_insertados)
+    print("Documentos modificados:", total_actualizados)
+    print("Documentos coincidentes:", total_coincidentes)
+
+    print("Total de documentos en MongoDB:", coleccion_demografica_transformada.count_documents({}))
+
+
+# ============================================================
+# 10. EJECUCIÓN
+# ============================================================
+
+def transformar_datos():
+
+    print("\nTransformando datos demográficos...")
+
+    equivalencias = cargar_municipios()
+
+    df = cargar_datos_demograficos()
+
+    df = asignar_municipios(
+        df,
+        equivalencias
+    )
+
+    df = generar_trimestres(df)
+
+    df_final = filtrar_periodos_inmobiliarios(df)
+
+    print("\nPrimeros registros:")
+    print(df_final.head())
+
+    guardar_datos(df_final)
+
+    return df_final
+
+
+if __name__ == "__main__":
+
+    try:
+        cliente.admin.command("ping")
+        df_final = transformar_datos()
+
+    finally:
+        cliente.close()

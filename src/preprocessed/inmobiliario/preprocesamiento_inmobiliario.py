@@ -68,6 +68,8 @@ PARAMETROS = {
     "modelo__max_depth": [None, 15, 25]
 }
 
+TAMANO_LOTE = 1000
+
 
 # =====================================================
 # 1. LECTURA DE DATA SELECTION
@@ -95,7 +97,7 @@ def main():
         ]["datos_inmobiliarios"]
 
         coleccion_destino = cliente[
-            "dataProcessed"
+            "dataPreprocessed"
         ]["datos_inmobiliarios"]
 
         registros = list(
@@ -215,6 +217,7 @@ def main():
 
         print("Registros eliminados por falta de histórico:", registros_eliminados)
         print("Registros restantes:", len(df))
+
 
         # =====================================================
         # 5. IMPUTACIÓN MEDIANTE MACHINE LEARNING
@@ -442,9 +445,7 @@ def main():
             .to_dict("records")
         )
 
-        # Limpiar colección de destino
-        coleccion_destino.delete_many({})
-
+        # Índice único para evitar duplicados
         coleccion_destino.create_index(
             [
                 ("codigo_municipio", 1),
@@ -455,22 +456,59 @@ def main():
             unique=True
         )
 
-        # Insertar datos procesados
-        if registros_finales:
+        # Actualizar o insertar datos procesados
+        operaciones = []
 
-            coleccion_destino.insert_many(
-                registros_finales,
+        total_actualizados = 0
+        total_insertados = 0
+
+        for registro in registros_finales:
+
+            clave = {
+                "codigo_municipio": registro["codigo_municipio"],
+                "anio": registro["anio"],
+                "trimestre": registro["trimestre"],
+                "tipo_vivienda": registro["tipo_vivienda"]
+            }
+
+            operaciones.append(
+                UpdateOne(
+                    clave,
+                    {"$set": registro},
+                    upsert=True
+                )
+            )
+
+            # Guardar por lotes
+            if len(operaciones) >= TAMANO_LOTE:
+
+                resultado = coleccion_destino.bulk_write(
+                    operaciones,
+                    ordered=False
+                )
+
+                total_actualizados += resultado.modified_count
+                total_insertados += resultado.upserted_count
+
+                operaciones.clear()
+
+        # Guardar registros restantes
+        if operaciones:
+
+            resultado = coleccion_destino.bulk_write(
+                operaciones,
                 ordered=False
             )
 
-        print(
-            "\nPreprocesamiento inmobiliario finalizado."
-        )
+            total_actualizados += resultado.modified_count
+            total_insertados += resultado.upserted_count
 
-        print(
-            "Registros almacenados:",
-            coleccion_destino.count_documents({})
-        )
+        print("\nPreprocesamiento inmobiliario finalizado.")
+
+        print("Registros procesados:", len(registros_finales))
+        print("Registros insertados:", total_insertados)
+        print("Registros actualizados:", total_actualizados)
+        print("Documentos totales en destino:", coleccion_destino.count_documents({}))
 
     finally:
         cliente.close()

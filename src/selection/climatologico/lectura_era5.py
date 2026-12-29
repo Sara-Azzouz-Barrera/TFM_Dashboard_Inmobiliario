@@ -15,7 +15,7 @@ import os
 # --------------------------------------------------
 
 # Directorio principal del proyecto
-RUTA_PROYECTO = Path(__file__).resolve().parents[2]
+RUTA_PROYECTO = Path(__file__).resolve().parents[3]
 
 # Archivo NetCDF descargado de ERA5-Land
 RUTA_NETCDF = (
